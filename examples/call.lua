@@ -1,25 +1,23 @@
-local ffi = require("ffi")
-local asm = require("moondust.assembler")
+local Assembler = require("moondust")
+local memory = require("moondust.memory")
+local R = Assembler.Registers
 
-local r = asm.reg
-
-local a = asm.assembler()
+local a = Assembler()
 
 do
-    local msg = "hello world!"
+	local msg = "hello world!"
 
-    a:push(r.rbp)
-    a:mov(r.rbp, r.rsp)
+	-- keeps the stack 16 byte aligned for the call
+	a:push(R.rbp)
+	a:mov(R.rbp, R.rsp)
 
-    a:lea(r.rdi, r(asm.object_to_address(msg)))
-    a:mov(r.rdx, asm.address_of("puts"))
-    a:call(r.rdx)
-    a:pop(r.rbp)
+	a:mov(R.rdi, a:address(msg))
+	a:call(memory.address_of_library_function("puts"))
 
-    a:ret()
+	a:pop(R.rbp)
+	a:ret()
 end
 
-local mcode = a:compile()
-local func = ffi.cast("void (*)()", mcode)
+local func = a:build("void (*)()")
 
 func()

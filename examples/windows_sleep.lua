@@ -1,21 +1,22 @@
-local ffi = require("ffi")
-local asm = require("moondust.assembler")
+local Assembler = require("moondust")
+local memory = require("moondust.memory")
+local R = Assembler.Registers
 
-local r = asm.reg
-
-local a = asm.assembler()
+local a = Assembler()
 local ms = 2000
+
 do
-    a:mov(r.rcx, ms)
-    a:mov(r.rdx, asm.address_of("Sleep", "Kernel32.dll"))
-    a:call(r.rdx)
-    a:ret()
+	-- 32 bytes of shadow space for the callee, plus 8 to keep the stack 16 byte aligned
+	a:sub(R.rsp, 40)
+	a:mov(R.rcx, ms)
+	a:call(memory.address_of_library_function("Sleep", "Kernel32.dll"))
+	a:add(R.rsp, 40)
+	a:ret()
 end
 
-local mcode = a:compile()
-local func = ffi.cast("uint64_t (*)()", mcode)
+local func = a:build("void (*)()")
 
-print("sleeping for "..(ms/1000).." seconds..")
+print("sleeping for " .. (ms / 1000) .. " seconds..")
 local t = os.clock()
 func()
 print("slept for " .. (os.clock() - t) .. " seconds")
