@@ -4,7 +4,15 @@ This is an x86-64 assembler with a simple JIT written in LuaJIT with FFI.
 
 I'm mainly doing this for educational purposes as I've always wanted to learn how binaries are executed. If all goes well I hope it can be used to do fun performance optimizations alongside LuaJIT.
 
-It supports 32 and 64 bit general purpose registers, indirect addressing with base, index, scale and displacement, rip relative addressing, labels and jumps, calls and SSE/SSE2 scalar and packed floating point instructions. Encodings are tested against GNU as.
+It supports 8, 32 and 64 bit general purpose registers, indirect addressing with base, index, scale and displacement, rip relative addressing, labels and jumps, calls, setcc/cmovcc, movzx/movsx and SSE/SSE2 scalar and packed floating point instructions. Encodings are tested against GNU as.
+
+16-bit registers and the legacy ah/bh/ch/dh registers are deliberately not supported, the focus is on code you would write for performance today. Memory operands are 64-bit unless a register gives the size, otherwise they can be sized:
+
+```lua
+a:add(R.rdi:dword(), 1) -- add dword ptr [rdi], 1
+a:movzx(R.eax, (R.rsi + R.rcx):byte()) -- movzx eax, byte ptr [rsi + rcx]
+a:mov(R.rdi + 8, R.al) -- mov byte ptr [rdi + 8], al
+```
 
 Instructions can be written as globals inside a function:
 
@@ -74,7 +82,6 @@ To run tests: `./run test` (the encoding tests need GNU binutils and are skipped
 To require module `require('moondust')`
 
 TODO
-* 8 and 16 bit registers and operand sizes for memory operands (memory operands are 64-bit unless a register gives the size)
 * AVX/VEX encoded instructions
-* more instructions (test, cmov, setcc, movzx, ...)
+* more instructions (test, two and three operand imul, bt, popcnt/lzcnt/tzcnt, xchg, ...)
 * windows support is untested
