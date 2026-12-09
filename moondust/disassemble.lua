@@ -46,8 +46,8 @@ local function disassemble(str)
 
 			if a and b then
 				table.insert(tbl, inst .. " " .. a .. "," .. b)
-			elseif a then
-				table.insert(tbl, inst .. " " .. a)
+			elseif args then
+				table.insert(tbl, inst .. " " .. args)
 			else
 				table.insert(tbl, inst)
 			end

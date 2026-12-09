@@ -373,113 +373,91 @@ return function(Assembler)
 			return self
 		end
 
-		function Instruction:rex_reg(reg2, reg1, index_reg)
-			if type(reg1) == "number" then reg1 = nil end
+		-- reg: register placed in ModRM.reg, or a number (opcode extension)
+		-- rm: register or memory operand placed in ModRM.rm
+		function Instruction:setup_operands(reg, rm)
+			-- operand size comes from the register operand, or from rm when reg is an opcode extension
+			local sized = type(reg) == "table" and reg or rm
 
-			if (reg1 and reg1.bits == 64) or (reg2 and reg2.bits == 64) then
-				self:wide_mode()
+			if sized.bits == 64 then self:wide_mode() end
+
+			if type(reg) == "table" then
+				if reg.is_extended then self:extend_modrm_reg() end
+
+				self:modrm_reg(reg.i)
+			else
+				self:modrm_reg(reg)
 			end
 
-			if reg1 and reg1.is_extended then self:extend_modrm_reg() end
+			if not rm:is_indirect() then
+				if rm.is_extended then self:extend_modrm_rm() end
 
-			if index_reg and index_reg.is_extended then self:extend_sib_index() end
-
-			if reg2 and reg2.is_extended then self:extend_modrm_rm() end
-
-			return self
-		end
-
-		function Instruction:setup_operands(dst, src)
-			src = src or dst
-
-			if src.indirect and src.disp and not src.reg and not src.base and not src.index then
-				self:modrm_mode("indirect")
-				self:modrm_reg(dst.i)
-				self:modrm_use_sib()
-				self:sib_scale(1)
-				self:sib_base(NO_BASE)
-				self:displace(src.disp)
-				return self
-			elseif dst.indirect and dst.disp and not dst.reg and not dst.base and not dst.index then
-				self:modrm_mode("indirect")
-				self:modrm_reg(src.i)
-				self:modrm_use_sib()
-				self:sib_scale(1)
-				self:sib_base(NO_BASE)
-				self:displace(dst.disp)
-				return self
-			end
-
-			if not src.indirect and not src.index and not src.scale and not src.rip then
 				self:modrm_mode("direct")
-				self:modrm_reg(dst.i)
-				self:modrm_rm(src.i)
+				self:modrm_rm(rm.i)
 				return self
 			end
 
-			-- Special case: r12/rsp used as base requires SIB byte
-			if src.indirect and (src.reg == "r12" or src.reg == "rsp") then
-				self:modrm_mode("indirect")
-				self:modrm_reg(dst.i)
-				self:modrm_use_sib()
-				self:sib_scale(1)
-				self:sib_base(src.i)
-				return self
+			if type(rm.disp) == "cdata" then
+				error("64-bit displacement " .. tostring(rm) .. " cannot be encoded in ModR/M", 2)
 			end
 
-			if src.rip then
+			if rm.rip then
 				self:modrm_mode("indirect")
-				self:modrm_reg(dst.i)
 				self:modrm_rm(RIP_RELATIVE)
-				self:displace(src.disp or 0)
+				self:displace(rm.disp or 0)
 				return self
 			end
 
-			if src.index and src.scale and not src.base then
+			local base = rm.base or rm.reg
+			local index = rm.index and R[rm.index]
+
+			if index then
+				if index.i == 4 and not index.is_extended then
+					error("Cannot use RSP as SIB index register", 2)
+				end
+
+				if index.is_extended then self:extend_sib_index() end
+			end
+
+			if not base then
+				-- [index*scale + disp32] or [disp32]
 				self:modrm_mode("indirect")
-				self:modrm_reg(dst.i)
 				self:modrm_use_sib()
-				self:sib_scale(src.scale)
-				self:sib_reg(R[src.index].i)
+				self:sib_scale(index and rm.scale or 1)
+				self:sib_reg(index and index.i)
 				self:sib_base(NO_BASE)
-				self:displace(src.disp or 0)
+				self:displace(rm.disp or 0)
 				return self
 			end
 
-			local mod = "indirect"
-			local disp = src.disp
-			local effective_disp = nil
-			local is_bp = src.reg and (src.reg == "ebp" or src.reg == "rbp")
+			base = R[base]
 
-			if not disp and src.reg and (is_bp or src.reg == "r13") then
-				mod = "indirect8"
-				effective_disp = 0
-			elseif not disp or (disp == 0 and not is_bp) then
-				mod = "indirect"
+			if base.bits == 32 then self:prefix("address_size_override") end
+
+			if base.is_extended then self:extend_modrm_rm() end
+
+			local disp = rm.disp or 0
+
+			-- rbp/r13 as base cannot use mod 00, that encoding means rip/no base
+			if disp == 0 and base.i ~= 5 then
+				self:modrm_mode("indirect")
 			elseif disp >= -128 and disp <= 127 then
-				mod = "indirect8"
-				effective_disp = disp
+				self:modrm_mode("indirect8")
+				self:displace(disp)
 			else
-				mod = "indirect32"
-				effective_disp = disp
+				self:modrm_mode("indirect32")
+				self:displace(disp)
 			end
 
-			if src.index or src.scale or src.reg == "rsp" or src.reg == "esp" then
-				self:modrm_mode(mod)
-				self:modrm_reg(dst.i)
+			-- rsp/r12 as base, or any index, requires a SIB byte
+			if index or base.i == 4 then
 				self:modrm_use_sib()
-				local index_reg = src.index and R[src.index] or nil
-				local base_reg = src.base and R[src.base] or src
-				self:sib_scale(src.scale)
-				self:sib_reg(index_reg and index_reg.i)
-				self:sib_base(base_reg and base_reg.i)
+				self:sib_scale(index and rm.scale or 1)
+				self:sib_reg(index and index.i)
+				self:sib_base(base.i)
 			else
-				self:modrm_mode(mod)
-				self:modrm_reg(dst.i)
-				self:modrm_rm(src.i)
+				self:modrm_rm(base.i)
 			end
-
-			if effective_disp then self:displace(effective_disp) end
 
 			return self
 		end
@@ -622,9 +600,14 @@ return function(Assembler)
 
 		local scale_bits = {[1] = 0b00000000, [2] = 0b01000000, [4] = 0b10000000, [8] = 0b11000000}
 
-		local function sib(scale, index, base)
+		-- index 4 means "no index" unless REX.X is set, in which case it is r12
+		local function sib(scale, index, base, rex_x)
 			validate_scale(scale)
-			assert(index ~= 4, "sib index cannot be 4, however it can be nil")
+
+			if index == 4 and not rex_x then
+				error("Cannot use RSP as SIB index register, use nil for no index", 3)
+			end
+
 			assert(index == nil or index >= 0 and index <= 7, "index register must be between 0 - 7")
 			assert(base >= 0 and base <= 7, "base register must be between 0 - 7")
 			local byte = scale_bits[scale] or 0 -- scale bits 0b**000000
@@ -669,13 +652,13 @@ return function(Assembler)
 
 					if mode == "indirect" then
 						if info.modrm.rm == RIP_RELATIVE then
-							error("32-bit displacement required for displacement-only addressing", 2)
+							error("32-bit displacement required for rip-relative addressing", 2)
 						end
 					end
 
 					if mode == "direct" or mode == "indirect" then
-						if info.sib and info.sib.base == RIP_RELATIVE then
-							error("32-bit displacement required for rip-relative addressing", 2)
+						if info.sib and info.sib.base == NO_BASE then
+							error("32-bit displacement required for displacement-only addressing", 2)
 						end
 					end
 				end
@@ -684,11 +667,8 @@ return function(Assembler)
 			end
 
 			if info.sib then
-				if info.prefix and table_has_value(info.prefix, "rex_x") and info.sib.index == 4 then
-					error("Cannot use RSP/R12 as SIB index register")
-				end
-
-				self:emit(sib(info.sib.scale, info.sib.index, info.sib.base))
+				local rex_x = info.prefix and table_has_value(info.prefix, "rex_x")
+				self:emit(sib(info.sib.scale, info.sib.index, info.sib.base, rex_x))
 			end
 
 			if info.disp then
@@ -736,12 +716,48 @@ return function(Assembler)
 		end
 	end
 
+	local function is_imm(v)
+		return type(v) == "number" or (type(v) == "cdata" and tonumber(v) ~= nil)
+	end
+
+	local function check_imm32(n)
+		local num = tonumber(n)
+
+		if num < -2147483648 or num > 2147483647 then
+			error("immediate " .. tostring(n) .. " does not fit in a signed 32-bit integer", 3)
+		end
+
+		return num
+	end
+
+	-- 64-bit absolute addresses cannot be encoded in ModR/M, so load them into r11 (caller saved, not an argument register)
+	local function absolute_to_r11(self, op, other)
+		if type(op) == "table" and op:pure_displacement() and type(op.disp) == "cdata" then
+			if type(other) == "table" and (other.reg == "r11" or other.base == "r11" or other.index == "r11") then
+				error("r11 is used as a temporary for 64-bit absolute addresses and cannot be an operand", 3)
+			end
+
+			self:mov(R.r11, op.disp)
+			return R.r11:memory_address()
+		end
+
+		return op
+	end
+
 	function Assembler:mov(dst, src, signed)
 		local ins = self:ins()
 
-		if tonumber(src) then
+		if is_imm(src) and dst:is_indirect() then
+			-- Immediate to memory (sign extended imm32)
+			ins:opcode(0xC7)
+			ins:setup_operands(0, dst)
+			ins:imm32(check_imm32(src))
+		elseif is_imm(src) then
 			-- Immediate to register
-			ins:rex_reg(dst)
+			if dst.bits == 64 then ins:wide_mode() end
+
+			if dst.is_extended then ins:extend_opcode_reg() end
+
 			ins:opcode(0xB8 + dst.i)
 			ins:encode()
 
@@ -753,56 +769,39 @@ return function(Assembler)
 
 			return
 		elseif src:pure_displacement() and type(src.disp) == "cdata" and dst.reg == "rax" then
-			-- Load from 64-bit displacement to rax (special encoding)
-			ins:rex_reg(dst)
+			-- Load from 64-bit absolute address to rax (moffs encoding)
+			ins:wide_mode()
 			ins:opcode(0xA1)
-			ins:encode()
-			self:emit_u64(src.disp)
-			return
+			ins:displace(src.disp)
 		elseif src:pure_displacement() and type(src.disp) == "cdata" then
-			-- Load from 64-bit displacement to register (through memory)
+			-- Load from 64-bit absolute address by loading the address into dst first
 			self:mov(dst, src.disp)
-			ins:rex_reg(dst, dst)
 			ins:opcode(0x8B)
 			ins:setup_operands(dst, dst:memory_address())
-		elseif src:pure_displacement() then
-			-- Load from regular displacement
-			ins:rex_reg(src, dst)
-			ins:opcode(0x8B)
-			ins:setup_operands(dst, src)
 		elseif dst:pure_displacement() and type(dst.disp) == "cdata" and src.reg == "rax" then
-			-- Store rax to 64-bit displacement (special encoding)
-			ins:rex_reg(src)
+			-- Store rax to 64-bit absolute address (moffs encoding)
+			ins:wide_mode()
 			ins:opcode(0xA3)
 			ins:displace(dst.disp)
 		elseif dst:pure_displacement() and type(dst.disp) == "cdata" then
-			-- Store to 64-bit displacement (through temporary register)
+			-- Store to 64-bit absolute address through a temporary register
+			if src.reg == "r11" then
+				error("cannot store r11 to a 64-bit absolute address, r11 is used as a temporary", 2)
+			end
+
 			self:push(R.r11)
 			self:mov(R.r11, dst.disp)
-			ins:rex_reg(R.r11:memory_address(), src)
 			ins:opcode(0x89)
 			ins:setup_operands(src, R.r11:memory_address())
 			ins:encode()
 			self:pop(R.r11)
 			return
-		elseif dst:pure_displacement() then
-			-- Store to regular displacement
-			ins:rex_reg(dst, src)
-			ins:opcode(0x89)
-			ins:setup_operands(src, dst)
 		elseif src:is_indirect() then
 			-- Memory to register
-			ins:rex_reg(dst, src)
 			ins:opcode(0x8B)
 			ins:setup_operands(dst, src)
-		elseif dst:is_indirect() then
-			-- Register to memory
-			ins:rex_reg(src, dst)
-			ins:opcode(0x89)
-			ins:setup_operands(src, dst)
-		elseif dst.reg and src.reg then
-			-- Register to register
-			ins:rex_reg(dst, src)
+		elseif dst.reg or dst:is_indirect() then
+			-- Register to register or memory
 			ins:opcode(0x89)
 			ins:setup_operands(src, dst)
 		else
@@ -839,36 +838,42 @@ return function(Assembler)
 		end
 
 		function Assembler:syscall()
-			self:opcode(0x0F, 0x05):encode()
+			self:opcode(0x0F, 0x05)
 		end
 
 		do
 			local function dst_src_instruction(r_rm, rm_r, opcode_ext)
 				return function(self, dst, src)
+					dst = absolute_to_r11(self, dst, src)
+					src = absolute_to_r11(self, src, dst)
 					local ins = self:ins()
 
-					if type(src) == "number" then
-						ins:rex_reg(dst)
+					if is_imm(src) then
+						src = check_imm32(src)
 
 						if src >= -128 and src <= 127 then
-							ins:setup_operands(dst)
-							ins:opcode(0x83):opcode_ext(opcode_ext)
+							ins:opcode(0x83)
 							ins:imm8(src)
+						elseif not dst:is_indirect() and dst.i == 0 and not dst.is_extended then
+							-- short form for rax/eax: op rax, imm32
+							if dst.bits == 64 then ins:wide_mode() end
+
+							ins:opcode(opcode_ext * 8 + 5)
+							ins:imm32(src)
+							ins:encode()
+							return
 						else
-							ins:setup_operands(dst)
-							ins:opcode(0x81):opcode_ext(opcode_ext)
+							ins:opcode(0x81)
 							ins:imm32(src)
 						end
-					else
-						ins:rex_reg(dst, src)
 
-						if src:is_indirect() then
-							ins:opcode(r_rm) -- reg ← r/m
-						else
-							ins:opcode(rm_r) -- r/m ← reg
-						end
-
+						ins:setup_operands(opcode_ext, dst)
+					elseif src:is_indirect() then
+						ins:opcode(r_rm) -- reg ← r/m
 						ins:setup_operands(dst, src)
+					else
+						ins:opcode(rm_r) -- r/m ← reg
+						ins:setup_operands(src, dst)
 					end
 
 					ins:encode()
@@ -888,52 +893,48 @@ return function(Assembler)
 		do
 			local function instruction(opcode, ext)
 				return function(self, dst)
+					dst = absolute_to_r11(self, dst)
 					local ins = self:ins()
-					ins:rex_reg(dst, src)
 					ins:opcode(opcode)
-					ins:setup_operands(dst, src)
-					ins:opcode_ext(ext)
+					ins:setup_operands(ext, dst)
 					ins:encode()
 				end
 			end
 
 			Assembler.inc = instruction(0xFF, 0)
 			Assembler.dec = instruction(0xFF, 1)
-			Assembler.not_ = instruction(0xFF, 2)
-			Assembler.neg = instruction(0xFF, 3)
+			Assembler.not_ = instruction(0xF7, 2)
+			Assembler.neg = instruction(0xF7, 3)
+			-- these operate on rdx:rax
 			Assembler.mul = instruction(0xF7, 4)
 			Assembler.imul = instruction(0xF7, 5)
 			Assembler.div = instruction(0xF7, 6)
 		end
 	end
 
-	function Assembler:lea(self, dst, src)
+	function Assembler:lea(dst, src)
 		if not src:is_indirect() then
 			error("LEA requires indirect source operand")
 		end
 
 		local ins = self:ins()
-		ins:rex_reg(dst, src)
 		ins:opcode(0x8D)
 		ins:setup_operands(dst, src)
 		ins:encode()
 	end
 
 	do -- jump labels
-		-- Common jump function template to avoid code duplication
 		local function jump_function(...)
 			local opcodes = {...}
 			return function(self, label)
 				local jump_pos = self.pos
 
 				if self.labels[label] and self.labels[label].defined then
-					-- Label already defined, calculate relative offset for backward jump
 					local target_pos = self.labels[label].pos
-					local rel32 = target_pos - (jump_pos + 4 + #opcodes) -- 6 bytes: 2 for opcode, 4 for offset
+					local rel32 = target_pos - (jump_pos + 4 + #opcodes)
 					self:opcode(unpack(opcodes))
 					self:emit_i32(rel32)
 				else
-					-- Forward jump to undefined label
 					if not self.labels[label] then
 						self.labels[label] = {references = {}, defined = false}
 					end
@@ -943,11 +944,11 @@ return function(Assembler)
 						{
 							pos = jump_pos,
 							type = #opcodes == 1 and "near" or "long_conditional",
-							size = 4 + #opcodes, -- 2 bytes opcode + 4 bytes offset
+							size = 4 + #opcodes,
 						}
 					)
 					self:opcode(unpack(opcodes))
-					self:emit(0, 0, 0, 0) -- Placeholder for the 32-bit offset
+					self:emit(0, 0, 0, 0)
 				end
 			end
 		end
@@ -972,7 +973,6 @@ return function(Assembler)
 			if not cond then self:jmp(label) else map[cond](self, label) end
 		end
 
-		-- Label definition remains the same
 		function Assembler:label(name)
 			if self.labels[name] and self.labels[name].defined then
 				error(string.format("Label '%s' already defined", name))
@@ -995,6 +995,7 @@ return function(Assembler)
 				for _, ref in ipairs(label.references) do
 					local next_instruction_pos = ref.pos + ref.size
 					local offset = label.pos - next_instruction_pos
+					assert(offset > -2 ^ 31 and offset < 2 ^ 31)
 					local offset_pos = ref.pos + (ref.type == "near" and 1 or 2)
 					bytes[offset_pos] = bit.band(offset, 0xFF)
 					bytes[offset_pos + 1] = bit.band(bit.rshift(offset, 8), 0xFF)

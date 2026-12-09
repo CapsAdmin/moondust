@@ -397,7 +397,7 @@ do
 	do -- pure displacement / memory offset / moff
 		do
 			cmp():mov(R.rbx, R(0x123456789abcdef0ULL)):with("movabs rbx,0x123456789abcdef0\nmov rbx,QWORD PTR [rbx]")
-			cmp():mov(R(0x123456789abcdef0ULL), R.rbx):with("push\nmovabs r11,0x123456789abcdef0\nmov QWORD PTR [r11],rbx\npop")
+			cmp():mov(R(0x123456789abcdef0ULL), R.rbx):with("push r11\nmovabs r11,0x123456789abcdef0\nmov QWORD PTR [r11],rbx\npop r11")
 			cmp():mov(R.rax, R(0x123456789abcdef0ULL)):with("movabs rax,ds:0x123456789abcdef0")
 			cmp():mov(R(0x123456789abcdef0ULL), R.rax):with("movabs ds:0x123456789abcdef0,rax")
 		end
@@ -407,7 +407,7 @@ do
 		cmp():mov(R.rax, R(1ull)):with("movabs rax,ds:0x1") -- rax can use 64 bit displacement
 		cmp():mov(R(1ull), R.rax):with("movabs ds:0x1,rax") -- rax can use 64 bit displacement
 		cmp():mov(R.r10, R(1ull)):with("movabs r10,0x1\nmov r10,QWORD PTR [r10]")
-		cmp():mov(R(1ull), R.r12):with("push\nmovabs r11,0x1\nmov QWORD PTR [r11],r12\npop")
+		cmp():mov(R(1ull), R.r12):with("push r11\nmovabs r11,0x1\nmov QWORD PTR [r11],r12\npop r11")
 	end
 
 	cmp():mov(R.rbx, R.rax):with("mov rbx,rax")
@@ -472,20 +472,19 @@ do
 	end)
 end
 
-if false then
-	test("write std out", function(asm)
-		local msg = "hello world\n"
-		local STDOUT_FILENO = 1
-		local WRITE = jit.os == "Linux" and 1 or 0x2000004
-		asm:mov(R.rax, WRITE)
-		asm:mov(R.rdi, STDOUT_FILENO)
-		asm:mov(R.rsi, memory.object_to_address(msg))
-		asm:mov(R.rdx, #msg)
-		asm:syscall()
-		asm:ret()
-		asm:build("void (*)(void)")()
-	end)
-end
+test("write std out", function(asm)
+	local msg = "hello world\n"
+	local STDOUT_FILENO = 1
+	local WRITE = jit.os == "Linux" and 1 or 0x2000004
+	asm:mov(R.rax, WRITE)
+	asm:mov(R.rdi, STDOUT_FILENO)
+	asm:mov(R.rsi, memory.object_to_address(msg))
+	asm:mov(R.rdx, #msg)
+	asm:syscall()
+	asm:ret()
+	-- write returns the number of bytes written
+	equal(asm:build("uint64_t (*)(void)")(), #msg)
+end)
 
 test("mov imm to reg", function()
 	for _, reg in ipairs(regs_64) do
@@ -871,7 +870,8 @@ test("basic operations", function(asm)
 	end)
 
 	asm:add(R.rax, 2)
-	asm:mul(R.rax, 2)
+	asm:mov(R.rcx, 2)
+	asm:mul(R.rcx) -- rdx:rax = rax * rcx
 
 	asm:debug(function(state)
 		assert(state.rax == 4)
@@ -902,16 +902,12 @@ test("basic operations", function(asm)
 end)
 
 test("xor operations", function(asm)
-	do
-		return
-	end
-
 	asm:push(R.rax)
 	asm:push(R.rbx)
 	asm:push(R.rcx)
 	asm:push(R.rdx)
 	-- Test register to register XOR
-	asm:mov(R.rax, 0xFFFFFFFFFFFFFFFF) -- all bits set
+	asm:mov(R.rax, 0xFFFFFFFFFFFFFFFFULL) -- all bits set
 	asm:xor(R.rax, R.rax) -- XOR with self = clear
 	asm:debug(function(state)
 		assert(state.rax == 0, "reg,reg XOR failed")
@@ -970,7 +966,6 @@ test("xor operations", function(asm)
 	asm:pop(R.rbx)
 	asm:pop(R.rax)
 	asm:ret()
-	print(asm:debug_disassemble())
 	asm:build("void (*)(void)")()
 end)
 
@@ -1026,7 +1021,7 @@ test("modrm and sib errors", function(asm)
 		"32-bit displacement required"
 	)
 
-	-- Test 4: 32-bit displacement required for displacement-only addressing
+	-- Test 4: 32-bit displacement required for rip-relative addressing
 	expect_error(
 		function()
 			asm:emit_instruction(
@@ -1040,10 +1035,10 @@ test("modrm and sib errors", function(asm)
 				}
 			)
 		end,
-		"32-bit displacement required for displacement-only addressing"
+		"32-bit displacement required for rip-relative addressing"
 	)
 
-	-- Test 5: 32-bit displacement required for rip-relative addressing
+	-- Test 5: 32-bit displacement required for displacement-only addressing
 	expect_error(
 		function()
 			asm:emit_instruction(
@@ -1055,17 +1050,17 @@ test("modrm and sib errors", function(asm)
 						rm = 4, -- SIB indicator
 					},
 					sib = {
-						base = 5, -- RIP_RELATIVE
+						base = 5, -- no base
 						index = 0,
 						scale = 1,
 					},
 				}
 			)
 		end,
-		"32-bit displacement required for rip-relative addressing"
+		"32-bit displacement required for displacement-only addressing"
 	)
 
-	-- Test 6: Cannot use RSP/R12 as SIB index register
+	-- Test 6: Cannot use RSP as SIB index register (index 4 without REX.X)
 	expect_error(
 		function()
 			asm:emit_instruction(
@@ -1076,16 +1071,15 @@ test("modrm and sib errors", function(asm)
 						reg = 0,
 						rm = 4,
 					},
-					prefix = {"rex_x"},
 					sib = {
 						scale = 1,
-						index = 4, -- RSP/R12
+						index = 4, -- RSP
 						base = 0,
 					},
 				}
 			)
 		end,
-		"Cannot use RSP/R12 as SIB index register"
+		"Cannot use RSP as SIB index register"
 	)
 
 	-- Test 7: Invalid scale value
