@@ -69,9 +69,10 @@ if jit.os ~= "Windows" then
 
 		if mem == MAP_FAILED then return nil, last_error() end
 
-		ffi.copy(mem, str)
-		mem = ffi.gc(mem, function()
-			local code = ffi.C.munmap(mem, bytes)
+		ffi.copy(mem, str, bytes)
+		-- the finalizer must not capture mem, or it would never be collected
+		mem = ffi.gc(mem, function(ptr)
+			local code = ffi.C.munmap(ptr, bytes)
 
 			if code ~= 0 then
 				io.write("failed to unmap memory: ", last_error(), "\n")
@@ -109,9 +110,9 @@ else
 			return nil, "failed to mark memory as executable"
 		end
 
-		ffi.copy(mem, str)
-		mem = ffi.gc(mem, function()
-			if ffi.C.VirtualFree(mem, 0, MEM_RELEASE) == 0 then
+		ffi.copy(mem, str, #str)
+		mem = ffi.gc(mem, function(ptr)
+			if ffi.C.VirtualFree(ptr, 0, MEM_RELEASE) == 0 then
 				io.write("failed to free memory\n")
 			end
 		end)

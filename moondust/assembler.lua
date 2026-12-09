@@ -14,6 +14,7 @@ function Assembler.new()
 		pos = 1,
 		labels = {},
 		labelsi = {},
+		refs = {},
 	}, Assembler)
 	return self
 end
@@ -41,13 +42,24 @@ function Assembler:compile()
 	return self:resolve_labels(table.concat(self.code))
 end
 
+-- keeps the executable memory and referenced objects alive for as long as the built function is
+local anchors = setmetatable({}, {__mode = "k"})
+
+-- returns the address of a string or cdata object and keeps it alive as long as the built function
+function Assembler:address(obj)
+	table.insert(self.refs, obj)
+	return memory.object_to_address(obj)
+end
+
 function Assembler:build(cdef)
 	local code = self:compile()
 	local ptr = assert(memory.make_executable(code))
 
-	if cdef then return ffi.cast(cdef, ptr) end
+	if not cdef then return ptr end
 
-	return ptr
+	local func = ffi.cast(cdef, ptr)
+	anchors[func] = {ptr, self.refs}
+	return func
 end
 
 function Assembler:debug_disassemble()
