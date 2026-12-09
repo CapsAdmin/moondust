@@ -68,7 +68,14 @@ for _, mm in ipairs(mems) do
 	add("mov r9d,dword ptr "..t, function(x) x:mov(R.r9d, memop(unpack(mm,1,4))) end)
 end
 for _, r in ipairs(r64) do
-	for _, op in ipairs({"mul","imul","div"}) do add(op.." "..r, function(x) x[op](x, R[r]) end) end
+	for _, op in ipairs({"mul","imul","div","idiv"}) do add(op.." "..r, function(x) x[op](x, R[r]) end) end
+	for _, op in ipairs({"shl","shr","sar","rol","ror"}) do
+		add(op.." "..r..",1", function(x) x[op](x, R[r], 1) end)
+		add(op.." "..r..",5", function(x) x[op](x, R[r], 5) end)
+	end
+	add("call "..r, function(x) x:call(R[r]) end)
+	add("jmp "..r, function(x) x:jmp(R[r]) end)
+	add("call qword ptr [r12+8]", function(x) x:call(R.r12 + 8) end)
 	add("add qword ptr [r13+r9*8+16],"..r, function(x) x:add(R.r13 + R.r9*8 + 16, R[r]) end)
 	add("sub "..r..",qword ptr [rbp-8]", function(x) x:sub(R[r], R.rbp - 8) end)
 	add("mov qword ptr [rbp-16],-5", function(x) x:mov(R.rbp - 16, -5) end)
@@ -79,6 +86,7 @@ end
 add("mov dword ptr [eax+4],ecx", function(x) x:mov(R.eax + 4, R.ecx) end)
 add("mov rax,qword ptr [r12*4+256]", function(x) x:mov(R.rax, R.r12*4 + 256) end)
 add("lea rax,[r12+r12*2]", function(x) x:lea(R.rax, R.r12 + R.r12*2) end)
+add("push 1337", function(x) x:push(1337) end)
 add("syscall", function(x) x:syscall() end)
 add("mov eax,-1", function(x) x:mov(R.eax, -1, true) end)
 add("movabs rax,0x1122334455667788", function(x) x:mov(R.rax, 0x1122334455667788ULL) end)

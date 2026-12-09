@@ -375,11 +375,12 @@ return function(Assembler)
 
 		-- reg: register placed in ModRM.reg, or a number (opcode extension)
 		-- rm: register or memory operand placed in ModRM.rm
-		function Instruction:setup_operands(reg, rm)
+		-- default64: the instruction defaults to 64-bit operand size (call, jmp, push), so no REX.W
+		function Instruction:setup_operands(reg, rm, default64)
 			-- operand size comes from the register operand, or from rm when reg is an opcode extension
 			local sized = type(reg) == "table" and reg or rm
 
-			if sized.bits == 64 then self:wide_mode() end
+			if sized.bits == 64 and not default64 then self:wide_mode() end
 
 			if type(reg) == "table" then
 				if reg.is_extended then self:extend_modrm_reg() end
@@ -819,8 +820,23 @@ return function(Assembler)
 			self:opcode(0xC3)
 		end
 
+		function Assembler:nop()
+			self:opcode(0x90)
+		end
+
+		function Assembler:int3()
+			self:opcode(0xCC)
+		end
+
 		function Assembler:push(reg)
 			local ins = self:ins()
+
+			if is_imm(reg) then
+				ins:opcode(0x68)
+				ins:imm32(check_imm32(reg))
+				ins:encode()
+				return
+			end
 
 			if reg.is_extended then ins:extend_opcode_reg() end
 
@@ -909,6 +925,40 @@ return function(Assembler)
 			Assembler.mul = instruction(0xF7, 4)
 			Assembler.imul = instruction(0xF7, 5)
 			Assembler.div = instruction(0xF7, 6)
+			Assembler.idiv = instruction(0xF7, 7)
+		end
+
+		do
+			local function shift_instruction(ext)
+				return function(self, dst, count)
+					if not is_imm(count) then
+						error("shift count must be an immediate", 2)
+					end
+
+					count = tonumber(count)
+					dst = absolute_to_r11(self, dst)
+
+					local ins = self:ins()
+
+					if count == 1 then
+						ins:opcode(0xD1)
+					else
+						assert(count >= 0 and count <= 63, "shift count must be between 0 and 63")
+						ins:opcode(0xC1)
+						ins:imm8(count)
+					end
+
+					ins:setup_operands(ext, dst)
+					ins:encode()
+				end
+			end
+
+			Assembler.rol = shift_instruction(0)
+			Assembler.ror = shift_instruction(1)
+			Assembler.shl = shift_instruction(4)
+			Assembler.sal = Assembler.shl
+			Assembler.shr = shift_instruction(5)
+			Assembler.sar = shift_instruction(7)
 		end
 	end
 
@@ -953,13 +1003,42 @@ return function(Assembler)
 			end
 		end
 
+		-- target is a label name, a register or memory operand, or (for call) an absolute address
+		local function branch_function(label_func, opcode_ext)
+			return function(self, target)
+				if type(target) == "string" then return label_func(self, target) end
+
+				if is_imm(target) then
+					if opcode_ext ~= 2 then
+						error("jmp to an absolute address is not supported, load it into a register first", 2)
+					end
+
+					-- r11 is caller saved and not used for arguments
+					self:mov(R.r11, target)
+					target = R.r11
+				end
+
+				local ins = self:ins()
+				ins:opcode(0xFF)
+				ins:setup_operands(opcode_ext, target, true)
+				ins:encode()
+			end
+		end
+
 		Assembler.je = jump_function(0x0F, 0x84)
 		Assembler.jne = jump_function(0x0F, 0x85)
 		Assembler.jl = jump_function(0x0F, 0x8C)
 		Assembler.jle = jump_function(0x0F, 0x8E)
 		Assembler.jg = jump_function(0x0F, 0x8F)
 		Assembler.jge = jump_function(0x0F, 0x8D)
-		Assembler.jmp = jump_function(0xE9)
+		Assembler.jb = jump_function(0x0F, 0x82)
+		Assembler.jae = jump_function(0x0F, 0x83)
+		Assembler.jbe = jump_function(0x0F, 0x86)
+		Assembler.ja = jump_function(0x0F, 0x87)
+		Assembler.jz = Assembler.je
+		Assembler.jnz = Assembler.jne
+		Assembler.jmp = branch_function(jump_function(0xE9), 4)
+		Assembler.call = branch_function(jump_function(0xE8), 2)
 		local map = {
 			["=="] = Assembler.je,
 			["~="] = Assembler.jne,
