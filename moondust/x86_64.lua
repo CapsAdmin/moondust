@@ -1357,6 +1357,60 @@ return function(Assembler)
 		movd("movq", true)
 	end
 
+	-- condition codes and their aliases, used by jcc, setcc and cmovcc
+	local condition_codes = {
+		o = 0,
+		no = 1,
+		b = 2, c = 2, nae = 2,
+		ae = 3, nb = 3, nc = 3,
+		e = 4, z = 4,
+		ne = 5, nz = 5,
+		be = 6, na = 6,
+		a = 7, nbe = 7,
+		s = 8,
+		ns = 9,
+		p = 10, pe = 10,
+		np = 11, po = 11,
+		l = 12, nge = 12,
+		ge = 13, nl = 13,
+		le = 14, ng = 14,
+		g = 15, nle = 15,
+	}
+
+	do -- conditional moves and sets
+		for name, cc in pairs(condition_codes) do
+			-- setcc r8/m8, sets the byte to 1 if the condition holds, otherwise 0
+			Assembler["set" .. name] = function(self, dst)
+				dst = absolute_to_r11(self, dst)
+
+				if dst:is_indirect() and not dst.size then dst = dst:byte() end
+
+				if operand_size(dst) ~= 8 then
+					error("set" .. name .. " " .. tostring(dst) .. " is not valid, the destination must be a byte", 2)
+				end
+
+				local ins = self:ins()
+				ins:opcode(0x0F, 0x90 + cc)
+				ins:setup_operands(0, dst)
+				ins:encode()
+			end
+
+			-- cmovcc r32/r64, r/m32/r/m64
+			Assembler["cmov" .. name] = function(self, dst, src)
+				src = absolute_to_r11(self, src, dst)
+
+				if dst:is_indirect() or (dst.bits ~= 32 and dst.bits ~= 64) then
+					error("cmov" .. name .. " needs a 32 or 64-bit destination register", 2)
+				end
+
+				local ins = self:ins()
+				ins:opcode(0x0F, 0x40 + cc)
+				ins:setup_operands(dst, src)
+				ins:encode()
+			end
+		end
+	end
+
 	do -- jump labels
 		local function jump_function(...)
 			local opcodes = {...}
@@ -1414,18 +1468,10 @@ return function(Assembler)
 			end
 		end
 
-		Assembler.je = jump_function(0x0F, 0x84)
-		Assembler.jne = jump_function(0x0F, 0x85)
-		Assembler.jl = jump_function(0x0F, 0x8C)
-		Assembler.jle = jump_function(0x0F, 0x8E)
-		Assembler.jg = jump_function(0x0F, 0x8F)
-		Assembler.jge = jump_function(0x0F, 0x8D)
-		Assembler.jb = jump_function(0x0F, 0x82)
-		Assembler.jae = jump_function(0x0F, 0x83)
-		Assembler.jbe = jump_function(0x0F, 0x86)
-		Assembler.ja = jump_function(0x0F, 0x87)
-		Assembler.jz = Assembler.je
-		Assembler.jnz = Assembler.jne
+		for name, cc in pairs(condition_codes) do
+			Assembler["j" .. name] = jump_function(0x0F, 0x80 + cc)
+		end
+
 		Assembler.jmp = branch_function(jump_function(0xE9), 4)
 		Assembler.call = branch_function(jump_function(0xE8), 2)
 		local map = {

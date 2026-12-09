@@ -1247,3 +1247,68 @@ test("zero and sign extension", function(asm)
 		Assembler():movzx(R.eax, R.ecx)
 	end, "is not a valid combination")
 end)
+
+test("condition codes", function()
+	local signed = {
+		l = function(a, b) return a < b end,
+		ge = function(a, b) return a >= b end,
+		le = function(a, b) return a <= b end,
+		g = function(a, b) return a > b end,
+		e = function(a, b) return a == b end,
+		ne = function(a, b) return a ~= b end,
+	}
+	local unsigned = {
+		b = function(a, b) return a < b end,
+		ae = function(a, b) return a >= b end,
+		be = function(a, b) return a <= b end,
+		a = function(a, b) return a > b end,
+	}
+	local values = {-5LL, -1LL, 0LL, 1LL, 7LL, 0x7FFFFFFFFFFFFFFFLL}
+
+	local function check(cc, predicate, convert)
+		-- setcc
+		local asm = Assembler()
+		asm:cmp(R.rdi, R.rsi)
+		asm["set" .. cc](asm, R.al)
+		asm:movzx(R.eax, R.al)
+		asm:ret()
+		local set = asm:build("int64_t (*)(int64_t, int64_t)")
+		-- cmovcc: returns 1 if the condition holds
+		asm = Assembler()
+		asm:xor(R.eax, R.eax)
+		asm:mov(R.ecx, 1)
+		asm:cmp(R.rdi, R.rsi)
+		asm["cmov" .. cc](asm, R.eax, R.ecx)
+		asm:ret()
+		local cmov = asm:build("int64_t (*)(int64_t, int64_t)")
+		-- jcc
+		asm = Assembler()
+		asm:mov(R.eax, 1)
+		asm:cmp(R.rdi, R.rsi)
+		asm["j" .. cc](asm, "taken")
+		asm:xor(R.eax, R.eax)
+		asm:label("taken")
+		asm:ret()
+		local jump = asm:build("int64_t (*)(int64_t, int64_t)")
+
+		for _, a in ipairs(values) do
+			for _, b in ipairs(values) do
+				local expected = predicate(convert(a), convert(b)) and 1LL or 0LL
+
+				for name, func in pairs({set = set, cmov = cmov, j = jump}) do
+					if func(a, b) ~= expected then
+						error(("%s%s %s, %s: expected %s"):format(name, cc, tostring(a), tostring(b), tostring(expected)), 2)
+					end
+				end
+			end
+		end
+	end
+
+	for cc, predicate in pairs(signed) do
+		check(cc, predicate, function(x) return x end)
+	end
+
+	for cc, predicate in pairs(unsigned) do
+		check(cc, predicate, function(x) return ffi.cast("uint64_t", x) end)
+	end
+end)

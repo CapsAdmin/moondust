@@ -212,6 +212,18 @@ for _, d in ipairs({"eax", "r9d", "rax", "rsp", "r15"}) do
 	end
 end
 
+-- condition codes
+for _, cc in ipairs({"o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g"}) do
+	for _, r in ipairs({"al", "dil", "r10b"}) do
+		add("set" .. cc .. " " .. r, function(x) x["set" .. cc](x, R[r]) end)
+	end
+	add("set" .. cc .. " byte ptr [r12+8]", function(x) x["set" .. cc](x, R.r12 + 8) end)
+	for _, pair in ipairs({{"eax", "ecx"}, {"rax", "r9"}, {"r15", "rsp"}}) do
+		add("cmov" .. cc .. " " .. pair[1] .. "," .. pair[2], function(x) x["cmov" .. cc](x, R[pair[1]], R[pair[2]]) end)
+	end
+	add("cmov" .. cc .. " rdx,qword ptr [rbp-8]", function(x) x["cmov" .. cc](x, R.rdx, R.rbp - 8) end)
+end
+
 add("mov dword ptr [eax+4],ecx", function(x) x:mov(R.eax + 4, R.ecx) end)
 add("mov rax,qword ptr [r12*4+256]", function(x) x:mov(R.rax, R.r12*4 + 256) end)
 add("lea rax,[r12+r12*2]", function(x) x:lea(R.rax, R.r12 + R.r12*2) end)
