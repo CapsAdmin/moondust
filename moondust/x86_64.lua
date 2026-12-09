@@ -1151,6 +1151,45 @@ return function(Assembler)
 		end
 	end
 
+	do -- zero and sign extension
+		local function source_size(name, src)
+			local size = operand_size(src)
+
+			if src:is_indirect() and not src.size then
+				error(name .. " needs a sized memory operand, use byte(), word() or dword()", 3)
+			end
+
+			return size
+		end
+
+		local function extend(self, name, dst, src, opcodes)
+			src = absolute_to_r11(self, src, dst)
+			local size = source_size(name, src)
+
+			if dst:is_indirect() or (dst.bits ~= 32 and dst.bits ~= 64) or not opcodes[size] or size >= dst.bits then
+				error(name .. " " .. tostring(dst) .. ", " .. tostring(src) .. " is not a valid combination", 3)
+			end
+
+			local ins = self:ins()
+			ins.mixed_size = true
+			ins:opcode(unpack(opcodes[size]))
+			ins:setup_operands(dst, src)
+			ins:encode()
+		end
+
+		-- movzx r32/r64, r8/m8/m16 (zero extending a 32-bit value is just mov r32, r/m32)
+		function Assembler:movzx(dst, src)
+			extend(self, "movzx", dst, src, {[8] = {0x0F, 0xB6}, [16] = {0x0F, 0xB7}})
+		end
+
+		-- movsx r32/r64, r8/m8/m16 and r64, r32/m32
+		function Assembler:movsx(dst, src)
+			extend(self, "movsx", dst, src, {[8] = {0x0F, 0xBE}, [16] = {0x0F, 0xBF}, [32] = {0x63}})
+		end
+
+		Assembler.movsxd = Assembler.movsx
+	end
+
 	function Assembler:lea(dst, src)
 		if not src:is_indirect() then
 			error("LEA requires indirect source operand")

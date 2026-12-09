@@ -1224,3 +1224,26 @@ test("operand size validation", function(asm)
 		asm:shl(R.rax, R.rcx)
 	end, "shift count must be an immediate or cl")
 end)
+
+test("zero and sign extension", function(asm)
+	local data = ffi.new("int8_t[4]", -2, 0, 0, 0)
+	local words = ffi.new("int16_t[1]", -300)
+	asm:mov(R.rdi, memory.object_to_address(data))
+	asm:mov(R.rsi, memory.object_to_address(words))
+	asm:movzx(R.rax, R.rdi:byte()) -- 254
+	asm:movsx(R.rcx, R.rdi:byte()) -- -2
+	asm:add(R.rax, R.rcx)
+	asm:movsx(R.rcx, R.rsi:word()) -- -300
+	asm:add(R.rax, R.rcx)
+	asm:mov(R.edx, -1, true)
+	asm:movsxd(R.rdx, R.edx) -- -1
+	asm:add(R.rax, R.rdx)
+	asm:ret()
+	equal(asm:build("int64_t (*)(void)")(), 254LL - 2 - 300 - 1)
+	expect_error(function()
+		Assembler():movzx(R.eax, R.rdi:memory_address())
+	end, "needs a sized memory operand")
+	expect_error(function()
+		Assembler():movzx(R.eax, R.ecx)
+	end, "is not a valid combination")
+end)

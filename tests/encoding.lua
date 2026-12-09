@@ -189,6 +189,29 @@ for _, mm in ipairs(sized_mems) do
 	add("cvtsi2sd xmm3,qword ptr " .. t, function(x) x:cvtsi2sd(R.xmm3, m():qword()) end)
 end
 
+-- zero and sign extension
+for _, d in ipairs({"eax", "r9d", "rax", "rsp", "r15"}) do
+	for _, b in ipairs({"al", "sil", "r12b"}) do
+		add("movzx " .. d .. "," .. b, function(x) x:movzx(R[d], R[b]) end)
+		add("movsx " .. d .. "," .. b, function(x) x:movsx(R[d], R[b]) end)
+	end
+	for _, mm in ipairs(sized_mems) do
+		local t = mem(mm[1], mm[2], mm[3], mm[4])
+		local function m() return memop(unpack(mm, 1, 4)) end
+		add("movzx " .. d .. ",byte ptr " .. t, function(x) x:movzx(R[d], m():byte()) end)
+		add("movzx " .. d .. ",word ptr " .. t, function(x) x:movzx(R[d], m():word()) end)
+		add("movsx " .. d .. ",byte ptr " .. t, function(x) x:movsx(R[d], m():byte()) end)
+		add("movsx " .. d .. ",word ptr " .. t, function(x) x:movsx(R[d], m():word()) end)
+		if d:sub(1, 1) == "r" and not d:find("d$") then
+			add("movsxd " .. d .. ",dword ptr " .. t, function(x) x:movsxd(R[d], m():dword()) end)
+		end
+	end
+	if d:sub(1, 1) == "r" and not d:find("d$") then
+		add("movsxd " .. d .. ",ecx", function(x) x:movsx(R[d], R.ecx) end)
+		add("movsxd " .. d .. ",r13d", function(x) x:movsx(R[d], R.r13d) end)
+	end
+end
+
 add("mov dword ptr [eax+4],ecx", function(x) x:mov(R.eax + 4, R.ecx) end)
 add("mov rax,qword ptr [r12*4+256]", function(x) x:mov(R.rax, R.r12*4 + 256) end)
 add("lea rax,[r12+r12*2]", function(x) x:lea(R.rax, R.r12 + R.r12*2) end)
