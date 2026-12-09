@@ -1,9 +1,5 @@
 #!/bin/sh
 
-if [ $1 = "test" ]; then
+if [ "$1" = "test" ]; then
     luajit tests/init.lua
-fi
-
-if [ $1 = "build" ]; then
-    luajit build/build.lua
 fi

@@ -1,26 +1,24 @@
 # moondust (WORK IN PROGRESS)
 
-This is an x86-64 instruction encoder with a simple JIT assembler written in LuaJIT with FFI.
+This is an x86-64 assembler with a simple JIT written in LuaJIT with FFI.
 
-I'm mainly doing this for educational purposes as I've always wanted to learn how binaries are executed. If all goes well I hope it can be used to do fun performance optimizations alongside LuaJIT and maybe even Lua 5.3
+I'm mainly doing this for educational purposes as I've always wanted to learn how binaries are executed. If all goes well I hope it can be used to do fun performance optimizations alongside LuaJIT.
 
-At the moment it roughly supports 32 and 64 bit general purpose registers, indirect addressing, displacement and scaling.
+It supports 32 and 64 bit general purpose registers, indirect addressing with base, index, scale and displacement, rip relative addressing, labels and jumps, calls and SSE/SSE2 scalar and packed floating point instructions. Encodings are tested against GNU as.
 
-It looks like this at the moment using the high level wrapper. Syntax resembles intel style.
+Instructions can be written as globals inside a function:
 
 ```lua
-local ffi = require("ffi")
-local asm = require("moondust.assembler")
+local Assembler = require("moondust")
 
-local mcode = asm.compile(function()
+local func = Assembler.assemble(function()
 	local msg = "hello world!\n"
 
 	-- syntax resembles intel style
 	mov(rax, 1) -- WRITE
 	mov(rdi, 1) -- STDOUT
-	mov(rsi, asm.object_to_address(msg))
+	mov(rsi, address(msg)) -- address() keeps msg alive as long as func
 	mov(rdx, #msg)
-
 	syscall()
 
 	jmp("no!")
@@ -30,41 +28,53 @@ local mcode = asm.compile(function()
 	mov(rax, 1337)
 
 	ret()
-end)
+end, "uint64_t (*)()")
 
-local func = ffi.cast("uint64_t (*)(uint64_t)", mcode)
-
-print(func(0))
+print(func())
 ```
 
-Each instruction in the above example are roughly translated like this:
+Or as methods on an assembler object:
 
 ```lua
-mov(rbx + rcx * 4 - 0x20, rax)
--- >>>
-local x86_64 = require("moondust.x86_64")
-bytes = x86_64.encode("mov", {
-	reg = "rbx",
-	index = "rcx",
-	scale = 4,
-	disp = -0x20,
-},
-{
-	reg = "rax",
-})
--- where the bytes are simply placed into a buffer
+local Assembler = require("moondust")
+local memory = require("moondust.memory")
+local R = Assembler.Registers
+
+local a = Assembler()
+a:mov(R.rax, R.rbx + R.rcx * 4 - 0x20) -- mov rax, [rbx + rcx*4 - 0x20]
+a:movsd(R.xmm0, R.rdi:memory_address()) -- movsd xmm0, [rdi]
+a:call(memory.address_of_library_function("puts"))
+a:ret()
+
+local func = a:build("void (*)(double *)")
 ```
 
-x86_64 instructions are sourced from https://github.com/asmjit/asmdb
+Each instruction fills in an instruction description which is then encoded into bytes:
 
-To run tests: `./run test`
+```lua
+-- add(R.rbx + R.rcx * 4 - 0x20, R.rax) becomes
+asm:emit_instruction({
+	prefix = {"rex_w"},
+	opcode = {0x01},
+	modrm = {mode = "indirect8", reg = 0, rm = 4},
+	sib = {scale = 4, index = 1, base = 3},
+	disp = -0x20,
+})
+```
 
-To build x86_64_data.lua from x86_64.json: `./run build`
+`moondust.gas` can show what GNU as produces for the same code, which is handy when adding instructions:
+
+```lua
+local gas = require("moondust.gas")
+print(gas.dump_asm("add [rbx + rcx*4 - 0x20], rax", a:compile()))
+```
+
+To run tests: `./run test` (the encoding tests need GNU binutils and are skipped without it)
 
 To require module `require('moondust')`
 
 TODO
-* more refactoring and better code separation
-* shorter way of encoding modrm+sib and rex prefix, the code feels stupid at the moment
-* suppport instructions like simd, vex, xop, etc
-* windows support
+* 8 and 16 bit registers and operand sizes for memory operands (memory operands are 64-bit unless a register gives the size)
+* AVX/VEX encoded instructions
+* more instructions (test, cmov, setcc, movzx, ...)
+* windows support is untested
