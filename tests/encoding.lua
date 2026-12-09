@@ -83,6 +83,52 @@ for _, r in ipairs(r64) do
 	add("inc qword ptr [r8]", function(x) x:inc(R.r8:memory_address()) end)
 	add("mov "..r..",qword ptr [rip+64]", function(x) x:mov(R[r], R.rip + 64) end)
 end
+local xmms = {"xmm0", "xmm1", "xmm7", "xmm8", "xmm15"}
+local sse_mems = {{"rax"}, {"r12", nil, nil, 8}, {"rbp", "r9", 8, -16}, {"r13", "rax", 2}}
+
+for _, a in ipairs(xmms) do
+	for _, b in ipairs(xmms) do
+		for _, op in ipairs({"addss","addsd","addps","addpd","mulsd","subsd","divsd","sqrtsd","minsd","maxps","xorps","andpd","ucomisd","comiss","cvtss2sd","cvtsd2ss","unpcklps","movss","movsd","movaps","movupd","movdqu","movdqa","movq"}) do
+			add(op .. " " .. a .. "," .. b, function(x) x[op](x, R[a], R[b]) end)
+		end
+	end
+
+	for _, mm in ipairs(sse_mems) do
+		local t = mem(mm[1], mm[2], mm[3], mm[4])
+		for _, op in ipairs({"addsd","mulps","sqrtss","ucomisd","cvtss2sd","movsd","movss","movaps","movdqu"}) do
+			local size = ({addsd="qword", ucomisd="qword", movsd="qword", sqrtss="dword", movss="dword", cvtss2sd="dword"})[op] or "xmmword"
+			add(op .. " " .. a .. "," .. size .. " ptr " .. t, function(x) x[op](x, R[a], memop(unpack(mm, 1, 4))) end)
+		end
+		for _, op in ipairs({"movsd","movss","movaps","movupd","movdqa"}) do
+			local size = ({movsd="qword", movss="dword"})[op] or "xmmword"
+			add(op .. " " .. size .. " ptr " .. t .. "," .. a, function(x) x[op](x, memop(unpack(mm, 1, 4)), R[a]) end)
+		end
+		add("movq " .. a .. ",qword ptr " .. t, function(x) x:movq(R[a], memop(unpack(mm, 1, 4))) end)
+		add("movq qword ptr " .. t .. "," .. a, function(x) x:movq(memop(unpack(mm, 1, 4)), R[a]) end)
+		add("movd " .. a .. ",dword ptr " .. t, function(x) x:movd(R[a], memop(unpack(mm, 1, 4))) end)
+		add("movd dword ptr " .. t .. "," .. a, function(x) x:movd(memop(unpack(mm, 1, 4)), R[a]) end)
+		add("cvtsi2sd " .. a .. ",dword ptr " .. t, function(x) x:cvtsi2sd(R[a], memop(unpack(mm, 1, 4))) end)
+		add("cvttsd2si rax,qword ptr " .. t, function(x) x:cvttsd2si(R.rax, memop(unpack(mm, 1, 4))) end)
+	end
+
+	for _, r in ipairs({"rax", "r9", "eax", "r12d"}) do
+		local wide = r:sub(1, 1) == "r" and not r:find("d$")
+		if wide then
+			add("movq " .. a .. "," .. r, function(x) x:movq(R[a], R[r]) end)
+			add("movq " .. r .. "," .. a, function(x) x:movq(R[r], R[a]) end)
+		else
+			add("movd " .. a .. "," .. r, function(x) x:movd(R[a], R[r]) end)
+			add("movd " .. r .. "," .. a, function(x) x:movd(R[r], R[a]) end)
+		end
+		for _, op in ipairs({"cvtsi2sd", "cvtsi2ss"}) do
+			add(op .. " " .. a .. "," .. r, function(x) x[op](x, R[a], R[r]) end)
+		end
+		for _, op in ipairs({"cvttsd2si", "cvttss2si", "cvtsd2si", "cvtss2si"}) do
+			add(op .. " " .. r .. "," .. a, function(x) x[op](x, R[r], R[a]) end)
+		end
+	end
+end
+
 add("mov dword ptr [eax+4],ecx", function(x) x:mov(R.eax + 4, R.ecx) end)
 add("mov rax,qword ptr [r12*4+256]", function(x) x:mov(R.rax, R.r12*4 + 256) end)
 add("lea rax,[r12+r12*2]", function(x) x:lea(R.rax, R.r12 + R.r12*2) end)

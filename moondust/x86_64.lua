@@ -49,6 +49,7 @@ return function(Assembler)
 			end
 		end
 
+		create_register_family("xmm", 128, 16, {class = "simd", width = 128})
 		reginfo.rip = {bits = 64, rip = true, class = "ip", i = 5}
 
 		local function validate_register_name(reg_name)
@@ -380,6 +381,10 @@ return function(Assembler)
 			-- operand size comes from the register operand, or from rm when reg is an opcode extension
 			local sized = type(reg) == "table" and reg or rm
 
+			if not self.allow_simd and (sized.class == "simd" or (not rm:is_indirect() and rm.class == "simd")) then
+				error("simd registers cannot be used with this instruction", 3)
+			end
+
 			if sized.bits == 64 and not default64 then self:wide_mode() end
 
 			if type(reg) == "table" then
@@ -413,6 +418,10 @@ return function(Assembler)
 			local index = rm.index and R[rm.index]
 
 			if index then
+				if index.class then
+					error("only general purpose registers can be used for addressing", 3)
+				end
+
 				if index.i == 4 and not index.is_extended then
 					error("Cannot use RSP as SIB index register", 2)
 				end
@@ -432,6 +441,10 @@ return function(Assembler)
 			end
 
 			base = R[base]
+
+			if base.class then
+				error("only general purpose registers can be used for addressing", 3)
+			end
 
 			if base.bits == 32 then self:prefix("address_size_override") end
 
@@ -971,6 +984,154 @@ return function(Assembler)
 		ins:opcode(0x8D)
 		ins:setup_operands(dst, src)
 		ins:encode()
+	end
+
+	do -- sse
+		local function is_xmm(op)
+			return type(op) == "table" and op.class == "simd" and not op:is_indirect()
+		end
+
+		local function is_gpr(op)
+			return type(op) == "table" and not op.class and not op:is_indirect()
+		end
+
+		local function expect(ok, name, dst, src)
+			if not ok then
+				error(name .. " " .. tostring(dst) .. ", " .. tostring(src) .. " is not a valid combination", 3)
+			end
+		end
+
+		-- prefix selects the variant: nil = ps, operand_size_override = pd, repe = ss, repne = sd
+		local function emit(self, prefix, opcode, reg, rm)
+			local ins = self:ins()
+
+			if prefix then ins:prefix(prefix) end
+
+			ins.allow_simd = true
+			ins:opcode(0x0F, opcode)
+			ins:setup_operands(reg, rm)
+			return ins
+		end
+
+		-- xmm, xmm/mem
+		local function arithmetic(name, prefix, opcode)
+			Assembler[name] = function(self, dst, src)
+				src = absolute_to_r11(self, src, dst)
+				expect(is_xmm(dst) and (is_xmm(src) or src:is_indirect()), name, dst, src)
+				emit(self, prefix, opcode, dst, src):encode()
+			end
+		end
+
+		for suffix, prefix in pairs({ps = false, pd = "operand_size_override", ss = "repe", sd = "repne"}) do
+			arithmetic("add" .. suffix, prefix, 0x58)
+			arithmetic("mul" .. suffix, prefix, 0x59)
+			arithmetic("sub" .. suffix, prefix, 0x5C)
+			arithmetic("min" .. suffix, prefix, 0x5D)
+			arithmetic("div" .. suffix, prefix, 0x5E)
+			arithmetic("max" .. suffix, prefix, 0x5F)
+			arithmetic("sqrt" .. suffix, prefix, 0x51)
+		end
+
+		for suffix, prefix in pairs({ps = false, pd = "operand_size_override"}) do
+			arithmetic("and" .. suffix, prefix, 0x54)
+			arithmetic("andn" .. suffix, prefix, 0x55)
+			arithmetic("or" .. suffix, prefix, 0x56)
+			arithmetic("xor" .. suffix, prefix, 0x57)
+			arithmetic("unpckl" .. suffix, prefix, 0x14)
+			arithmetic("unpckh" .. suffix, prefix, 0x15)
+		end
+
+		arithmetic("ucomiss", false, 0x2E)
+		arithmetic("ucomisd", "operand_size_override", 0x2E)
+		arithmetic("comiss", false, 0x2F)
+		arithmetic("comisd", "operand_size_override", 0x2F)
+		arithmetic("cvtss2sd", "repe", 0x5A)
+		arithmetic("cvtsd2ss", "repne", 0x5A)
+		arithmetic("cvtps2pd", false, 0x5A)
+		arithmetic("cvtpd2ps", "operand_size_override", 0x5A)
+
+		-- xmm, xmm/mem or mem, xmm
+		local function move(name, prefix, load, store)
+			Assembler[name] = function(self, dst, src)
+				dst = absolute_to_r11(self, dst, src)
+				src = absolute_to_r11(self, src, dst)
+
+				if is_xmm(dst) and (is_xmm(src) or src:is_indirect()) then
+					emit(self, prefix, load, dst, src):encode()
+				elseif dst:is_indirect() and is_xmm(src) then
+					emit(self, prefix, store, src, dst):encode()
+				else
+					expect(false, name, dst, src)
+				end
+			end
+		end
+
+		move("movss", "repe", 0x10, 0x11)
+		move("movsd", "repne", 0x10, 0x11)
+		move("movups", false, 0x10, 0x11)
+		move("movupd", "operand_size_override", 0x10, 0x11)
+		move("movaps", false, 0x28, 0x29)
+		move("movapd", "operand_size_override", 0x28, 0x29)
+		move("movdqu", "repe", 0x6F, 0x7F)
+		move("movdqa", "operand_size_override", 0x6F, 0x7F)
+
+		-- xmm, gpr/mem (cvtsi2sd xmm, [mem] converts a 32-bit integer)
+		local function from_int(name, prefix)
+			Assembler[name] = function(self, dst, src)
+				src = absolute_to_r11(self, src, dst)
+				expect(is_xmm(dst) and (is_gpr(src) or src:is_indirect()), name, dst, src)
+				local ins = emit(self, prefix, 0x2A, dst, src)
+
+				if is_gpr(src) and src.bits == 64 then ins:wide_mode() end
+
+				ins:encode()
+			end
+		end
+
+		from_int("cvtsi2ss", "repe")
+		from_int("cvtsi2sd", "repne")
+
+		-- gpr, xmm/mem
+		local function to_int(name, prefix, opcode)
+			Assembler[name] = function(self, dst, src)
+				src = absolute_to_r11(self, src, dst)
+				expect(is_gpr(dst) and (is_xmm(src) or src:is_indirect()), name, dst, src)
+				emit(self, prefix, opcode, dst, src):encode()
+			end
+		end
+
+		to_int("cvttss2si", "repe", 0x2C)
+		to_int("cvttsd2si", "repne", 0x2C)
+		to_int("cvtss2si", "repe", 0x2D)
+		to_int("cvtsd2si", "repne", 0x2D)
+
+		-- moves between general purpose and xmm registers, wide selects movq over movd
+		local function movd(name, wide)
+			Assembler[name] = function(self, dst, src)
+				dst = absolute_to_r11(self, dst, src)
+				src = absolute_to_r11(self, src, dst)
+				local ins
+
+				if is_xmm(dst) and (is_gpr(src) or (src:is_indirect() and not wide)) then
+					ins = emit(self, "operand_size_override", 0x6E, dst, src)
+				elseif (is_gpr(dst) or (dst:is_indirect() and not wide)) and is_xmm(src) then
+					ins = emit(self, "operand_size_override", 0x7E, src, dst)
+				elseif wide and is_xmm(dst) and (is_xmm(src) or src:is_indirect()) then
+					ins = emit(self, "repe", 0x7E, dst, src)
+				elseif wide and dst:is_indirect() and is_xmm(src) then
+					ins = emit(self, "operand_size_override", 0xD6, src, dst)
+				else
+					expect(false, name, dst, src)
+				end
+
+				if wide and (is_gpr(dst) or is_gpr(src)) then ins:wide_mode() end
+
+				ins:encode()
+			end
+		end
+
+		movd("movd", false)
+		movd("movq", true)
 	end
 
 	do -- jump labels
