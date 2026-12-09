@@ -49,10 +49,6 @@ return function(Assembler)
 			end
 		end
 
-		-- Define register families
-		create_register_family("xmm", 128, 16, {class = "simd", width = 128})
-		create_register_family("ymm", 256, 16, {class = "simd", width = 256})
-		create_register_family("zmm", 512, 32, {class = "simd", width = 512})
 		reginfo.rip = {bits = 64, rip = true, class = "ip", i = 5}
 
 		local function validate_register_name(reg_name)
@@ -1012,5 +1008,4 @@ return function(Assembler)
 	end
 
 	require("moondust.breakpoint")(Assembler) -- debug
-	require("moondust.wip_x64")(Assembler)
 end
