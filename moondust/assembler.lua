@@ -62,6 +62,35 @@ function Assembler:build(cdef)
 	return func
 end
 
+-- runs func with registers and instructions available as globals, ie mov(rax, 1)
+-- func also receives the assembler as its first argument
+-- note that debug() inside func refers to the assembler breakpoint, not the debug library
+-- returns the built function cast to cdef, or a pointer to the code if cdef is nil
+function Assembler.assemble(func, cdef)
+	local self = Assembler.new()
+	local env = setmetatable(
+		{},
+		{
+			__index = function(_, key)
+				local reg = rawget(Assembler.Registers, key)
+
+				if reg then return reg end
+
+				if type(Assembler[key]) == "function" then
+					return function(...)
+						return Assembler[key](self, ...)
+					end
+				end
+
+				return _G[key]
+			end,
+		}
+	)
+	setfenv(func, env)
+	func(self)
+	return self:build(cdef)
+end
+
 function Assembler:debug_disassemble()
 	local dissassemble = require("moondust.disassemble")
 	return dissassemble(table.concat(self.code))
