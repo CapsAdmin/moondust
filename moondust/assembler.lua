@@ -78,7 +78,7 @@ function Assembler:debug_hex()
 end
 
 do -- constants
-	Assembler.emit_u8 = emit
+	Assembler.emit_u8 = Assembler.emit
 
 	function Assembler:emit_u16(n)
 		local bytes = ffi.new("union { uint16_t n; uint8_t b[2]; }", n)

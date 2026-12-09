@@ -83,8 +83,17 @@ if jit.os ~= "Windows" then
 
 	function memory.address_of_library_function(name, lib)
 		local handle = ffi.C.dlopen(lib, 1)
+
+		if handle == nil then
+			local err = ffi.C.dlerror()
+			error("failed to load " .. tostring(lib) .. (err ~= nil and (": " .. ffi.string(err)) or ""), 2)
+		end
+
 		local ptr = ffi.C.dlsym(handle, name)
-		return object_to_address(ptr)
+
+		if ptr == nil then error("symbol " .. name .. " not found", 2) end
+
+		return memory.object_to_address(ptr)
 	end
 else
 	ffi.cdef[[
@@ -121,8 +130,14 @@ else
 
 	function memory.address_of_library_function(name, lib)
 		local handle = ffi.C.LoadLibraryA(lib)
+
+		if handle == nil then error("failed to load " .. tostring(lib), 2) end
+
 		local ptr = ffi.C.GetProcAddress(handle, name)
-		return object_to_address(ptr)
+
+		if ptr == nil then error("symbol " .. name .. " not found", 2) end
+
+		return memory.object_to_address(ptr)
 	end
 end
 
