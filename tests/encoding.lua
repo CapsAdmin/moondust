@@ -129,6 +129,66 @@ for _, a in ipairs(xmms) do
 	end
 end
 
+-- 8-bit registers and sized memory operands
+local r8 = {"al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r12b", "r13b", "r15b"}
+local sized_mems = {{"rax"}, {"rsp", nil, nil, 8}, {"rbp", "r9", 8, -16}, {"r13", "rax", 2}, {"r12", "r12", 4, 1000}}
+
+for _, a in ipairs(r8) do
+	for _, b in ipairs(r8) do
+		add("mov " .. a .. "," .. b, function(x) x:mov(R[a], R[b]) end)
+		add("add " .. a .. "," .. b, function(x) x:add(R[a], R[b]) end)
+		add("cmp " .. a .. "," .. b, function(x) x:cmp(R[a], R[b]) end)
+	end
+
+	add("mov " .. a .. ",200", function(x) x:mov(R[a], 200) end)
+	add("mov " .. a .. ",-1", function(x) x:mov(R[a], -1) end)
+	for _, op in ipairs({"add", "sub", "cmp", "xor", "and", "or"}) do
+		local m = (op == "and" or op == "or") and op .. "_" or op
+		add(op .. " " .. a .. ",10", function(x) x[m](x, R[a], 10) end)
+		add(op .. " " .. a .. ",255", function(x) x[m](x, R[a], 255) end)
+	end
+	for _, op in ipairs({"inc", "dec", "neg", "not", "mul", "div"}) do
+		local m = op == "not" and "not_" or op
+		add(op .. " " .. a, function(x) x[m](x, R[a]) end)
+	end
+	for _, op in ipairs({"shl", "shr", "sar"}) do
+		add(op .. " " .. a .. ",1", function(x) x[op](x, R[a], 1) end)
+		add(op .. " " .. a .. ",3", function(x) x[op](x, R[a], 3) end)
+		add(op .. " " .. a .. ",cl", function(x) x[op](x, R[a], R.cl) end)
+	end
+
+	for _, mm in ipairs(sized_mems) do
+		local t = mem(mm[1], mm[2], mm[3], mm[4])
+		add("mov byte ptr " .. t .. "," .. a, function(x) x:mov(memop(unpack(mm, 1, 4)), R[a]) end)
+		add("mov " .. a .. ",byte ptr " .. t, function(x) x:mov(R[a], memop(unpack(mm, 1, 4))) end)
+		add("add " .. a .. ",byte ptr " .. t, function(x) x:add(R[a], memop(unpack(mm, 1, 4)):byte()) end)
+	end
+end
+
+for _, r in ipairs({"rax", "r9", "rsp"}) do
+	for _, op in ipairs({"shl", "sar", "rol"}) do
+		add(op .. " " .. r .. ",cl", function(x) x[op](x, R[r], R.cl) end)
+	end
+end
+
+for _, mm in ipairs(sized_mems) do
+	local t = mem(mm[1], mm[2], mm[3], mm[4])
+	local function m() return memop(unpack(mm, 1, 4)) end
+	for size, name in pairs({[8] = "byte", [32] = "dword", [64] = "qword"}) do
+		add("mov " .. name .. " ptr " .. t .. ",100", function(x) x:mov(m()[name](m()), 100) end)
+		add("add " .. name .. " ptr " .. t .. ",100", function(x) x:add(m()[name](m()), 100) end)
+		add("cmp " .. name .. " ptr " .. t .. ",-5", function(x) x:cmp(m()[name](m()), -5) end)
+		add("inc " .. name .. " ptr " .. t, function(x) x:inc(m()[name](m())) end)
+		add("neg " .. name .. " ptr " .. t, function(x) x:neg(m()[name](m())) end)
+		add("shl " .. name .. " ptr " .. t .. ",cl", function(x) x:shl(m()[name](m()), R.cl) end)
+		add("shr " .. name .. " ptr " .. t .. ",4", function(x) x:shr(m()[name](m()), 4) end)
+	end
+	add("add " .. "dword ptr " .. t .. ",1000", function(x) x:add(m():dword(), 1000) end)
+	add("mov ecx,dword ptr " .. t, function(x) x:mov(R.ecx, m():dword()) end)
+	add("lea eax," .. t, function(x) x:lea(R.eax, m()) end)
+	add("cvtsi2sd xmm3,qword ptr " .. t, function(x) x:cvtsi2sd(R.xmm3, m():qword()) end)
+end
+
 add("mov dword ptr [eax+4],ecx", function(x) x:mov(R.eax + 4, R.ecx) end)
 add("mov rax,qword ptr [r12*4+256]", function(x) x:mov(R.rax, R.r12*4 + 256) end)
 add("lea rax,[r12+r12*2]", function(x) x:lea(R.rax, R.r12 + R.r12*2) end)

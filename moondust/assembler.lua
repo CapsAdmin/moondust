@@ -76,6 +76,12 @@ function Assembler.assemble(func, cdef)
 
 				if reg then return reg end
 
+				if key == "byte" or key == "word" or key == "dword" or key == "qword" then
+					return function(op)
+						return op[key](op)
+					end
+				end
+
 				if type(Assembler[key]) == "function" then
 					return function(...)
 						return Assembler[key](self, ...)

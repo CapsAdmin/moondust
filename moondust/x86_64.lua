@@ -36,6 +36,21 @@ return function(Assembler)
 			}
 		end
 
+		-- 8-bit registers, spl/bpl/sil/dil need a REX prefix to not be encoded as ah/ch/dh/bh
+		for i, name in ipairs({"al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil"}) do
+			reginfo[name] = {
+				bits = 8,
+				is_extended = false,
+				i = i - 1,
+				needs_rex = i > 4 or nil,
+			}
+			reginfo["r" .. (i + 7) .. "b"] = {
+				bits = 8,
+				is_extended = true,
+				i = i - 1,
+			}
+		end
+
 		local function create_register_family(prefix, bits, count, options)
 			for i = 0, count - 1 do
 				local name = prefix .. i
@@ -102,7 +117,10 @@ return function(Assembler)
 
 			if self.scale then str = str .. "*" .. self.scale end
 
-			if self.disp then
+			if self.disp and str == "[" then
+				-- pure displacement
+				str = str .. ("0x%x"):format(self.disp)
+			elseif self.disp then
 				str = str .. " " .. (
 						self.disp >= 0 and
 						"+" or
@@ -182,6 +200,29 @@ return function(Assembler)
 
 		function Register:__sub(other)
 			return self:__add(-other)
+		end
+
+		do -- sized memory operands, ie (R.rsi + 4):byte() is byte ptr [rsi + 4]
+			local size_names = {[8] = "byte", [16] = "word", [32] = "dword", [64] = "qword"}
+
+			for bits, name in pairs(size_names) do
+				Register[name] = function(self)
+					local new = copy(self)
+					new.indirect = true
+					new.size = bits
+					return Register.new(new)
+				end
+			end
+
+			local format = Register.__tostring
+
+			function Register:__tostring()
+				if self.size and self:is_indirect() then
+					return size_names[self.size] .. " " .. format(self)
+				end
+
+				return format(self)
+			end
 		end
 
 		function Register:memory_address()
@@ -376,16 +417,46 @@ return function(Assembler)
 
 		-- reg: register placed in ModRM.reg, or a number (opcode extension)
 		-- rm: register or memory operand placed in ModRM.rm
-		-- default64: the instruction defaults to 64-bit operand size (call, jmp, push), so no REX.W
-		function Instruction:setup_operands(reg, rm, default64)
-			-- operand size comes from the register operand, or from rm when reg is an opcode extension
-			local sized = type(reg) == "table" and reg or rm
+		-- sets self.size to the operand size in bits, which instructions use to pick 8-bit opcodes
+		-- flags set on the instruction before calling:
+		--   allow_simd: xmm registers are allowed and the instruction checks operand sizes itself
+		--   default64: the instruction defaults to 64-bit operand size (call, jmp), so no REX.W
+		--   mixed_size: reg and rm may have different sizes (movzx, lea), the size is the size of reg
+		function Instruction:setup_operands(reg, rm)
+			local rm_indirect = rm:is_indirect()
 
-			if not self.allow_simd and (sized.class == "simd" or (not rm:is_indirect() and rm.class == "simd")) then
-				error("simd registers cannot be used with this instruction", 3)
+			if self.allow_simd then
+				local sized = type(reg) == "table" and reg or rm
+
+				if sized.bits == 64 then self:wide_mode() end
+
+				self.size = sized.bits
+			else
+				if (type(reg) == "table" and reg.class) or (not rm_indirect and rm.class) then
+					error("simd registers cannot be used with this instruction", 3)
+				end
+
+				local size = type(reg) == "table" and reg.bits or nil
+				local rm_size = rm_indirect and rm.size or (not rm_indirect and rm.bits) or nil
+
+				if size and rm_size and size ~= rm_size and not self.mixed_size then
+					error("operand size mismatch between " .. tostring(reg) .. " and " .. tostring(rm), 3)
+				end
+
+				size = size or rm_size or 64
+
+				if size == 16 then
+					error("16-bit operations are not supported, word() is only for movzx and movsx", 3)
+				end
+
+				if size == 64 and not self.default64 then self:wide_mode() end
+
+				if (type(reg) == "table" and reg.needs_rex) or (not rm_indirect and rm.needs_rex) then
+					self:prefix("rex")
+				end
+
+				self.size = size
 			end
-
-			if sized.bits == 64 and not default64 then self:wide_mode() end
 
 			if type(reg) == "table" then
 				if reg.is_extended then self:extend_modrm_reg() end
@@ -418,8 +489,8 @@ return function(Assembler)
 			local index = rm.index and R[rm.index]
 
 			if index then
-				if index.class then
-					error("only general purpose registers can be used for addressing", 3)
+				if index.class or index.bits == 8 then
+					error("only 32 and 64-bit general purpose registers can be used for addressing", 3)
 				end
 
 				if index.i == 4 and not index.is_extended then
@@ -442,8 +513,8 @@ return function(Assembler)
 
 			base = R[base]
 
-			if base.class then
-				error("only general purpose registers can be used for addressing", 3)
+			if base.class or base.bits == 8 then
+				error("only 32 and 64-bit general purpose registers can be used for addressing", 3)
 			end
 
 			if base.bits == 32 then self:prefix("address_size_override") end
@@ -575,7 +646,8 @@ return function(Assembler)
 				if table_has_value(prefixes, flag) then rex_byte = bit.bor(rex_byte, bitmask) end
 			end
 
-			if rex_byte ~= 0x40 then table.insert(out, rex_byte) end
+			-- a bare REX prefix is needed to address spl, bpl, sil and dil
+			if rex_byte ~= 0x40 or table_has_value(prefixes, "rex") then table.insert(out, rex_byte) end
 
 			return unpack(out)
 		end
@@ -744,6 +816,29 @@ return function(Assembler)
 		return num
 	end
 
+	-- accepts signed and unsigned bytes, returns the signed equivalent
+	local function check_imm8(n)
+		local num = tonumber(n)
+
+		if num < -128 or num > 255 then
+			error("immediate " .. tostring(n) .. " does not fit in a byte", 3)
+		end
+
+		return num > 127 and num - 256 or num
+	end
+
+	-- memory operands are 64-bit unless sized with byte(), dword(), ...
+	local function operand_size(op)
+		if op:is_indirect() then return op.size or 64 end
+
+		return op.bits
+	end
+
+	-- al, eax or rax, which have shorter encodings for some instructions
+	local function is_accumulator(op)
+		return not op:is_indirect() and op.i == 0 and not op.is_extended and not op.class
+	end
+
 	-- 64-bit absolute addresses cannot be encoded in ModR/M, so load them into r11 (caller saved, not an argument register)
 	local function absolute_to_r11(self, op, other)
 		if type(op) == "table" and op:pure_displacement() and type(op.disp) == "cdata" then
@@ -752,7 +847,9 @@ return function(Assembler)
 			end
 
 			self:mov(R.r11, op.disp)
-			return R.r11:memory_address()
+			local mem = R.r11:memory_address()
+			mem.size = op.size
+			return mem
 		end
 
 		return op
@@ -762,15 +859,34 @@ return function(Assembler)
 		local ins = self:ins()
 
 		if is_imm(src) and dst:is_indirect() then
-			-- Immediate to memory (sign extended imm32)
-			ins:opcode(0xC7)
+			-- Immediate to memory (imm32 is sign extended for 64-bit)
+			dst = absolute_to_r11(self, dst)
 			ins:setup_operands(0, dst)
-			ins:imm32(check_imm32(src))
+
+			if ins.size == 8 then
+				ins:opcode(0xC6)
+				ins:imm8(check_imm8(src))
+			else
+				ins:opcode(0xC7)
+				ins:imm32(check_imm32(src))
+			end
+
+			ins:encode()
+			return
 		elseif is_imm(src) then
 			-- Immediate to register
-			if dst.bits == 64 then ins:wide_mode() end
-
 			if dst.is_extended then ins:extend_opcode_reg() end
+
+			if dst.needs_rex then ins:prefix("rex") end
+
+			if dst.bits == 8 then
+				ins:opcode(0xB0 + dst.i)
+				ins:imm8(check_imm8(src))
+				ins:encode()
+				return
+			end
+
+			if dst.bits == 64 then ins:wide_mode() end
 
 			ins:opcode(0xB8 + dst.i)
 			ins:encode()
@@ -782,42 +898,61 @@ return function(Assembler)
 			end
 
 			return
-		elseif src:pure_displacement() and type(src.disp) == "cdata" and dst.reg == "rax" then
-			-- Load from 64-bit absolute address to rax (moffs encoding)
-			ins:wide_mode()
-			ins:opcode(0xA1)
-			ins:displace(src.disp)
-		elseif src:pure_displacement() and type(src.disp) == "cdata" then
-			-- Load from 64-bit absolute address by loading the address into dst first
-			self:mov(dst, src.disp)
-			ins:opcode(0x8B)
-			ins:setup_operands(dst, dst:memory_address())
-		elseif dst:pure_displacement() and type(dst.disp) == "cdata" and src.reg == "rax" then
-			-- Store rax to 64-bit absolute address (moffs encoding)
-			ins:wide_mode()
-			ins:opcode(0xA3)
-			ins:displace(dst.disp)
-		elseif dst:pure_displacement() and type(dst.disp) == "cdata" then
+		end
+
+		if src:pure_displacement() and type(src.disp) == "cdata" then
+			if dst.reg == "rax" and operand_size(src) == 64 then
+				-- Load from 64-bit absolute address to rax (moffs encoding)
+				ins:wide_mode()
+				ins:opcode(0xA1)
+				ins:displace(src.disp)
+				ins:encode()
+				return
+			elseif dst.bits == 64 then
+				-- Load from 64-bit absolute address by loading the address into dst first
+				local size = src.size
+				self:mov(dst, src.disp)
+				src = dst:memory_address()
+				src.size = size
+			else
+				src = absolute_to_r11(self, src, dst)
+			end
+		end
+
+		if dst:pure_displacement() and type(dst.disp) == "cdata" then
+			if src.reg == "rax" and operand_size(dst) == 64 then
+				-- Store rax to 64-bit absolute address (moffs encoding)
+				ins:wide_mode()
+				ins:opcode(0xA3)
+				ins:displace(dst.disp)
+				ins:encode()
+				return
+			end
+
 			-- Store to 64-bit absolute address through a temporary register
 			if src.reg == "r11" then
 				error("cannot store r11 to a 64-bit absolute address, r11 is used as a temporary", 2)
 			end
 
+			local mem = R.r11:memory_address()
+			mem.size = dst.size
 			self:push(R.r11)
 			self:mov(R.r11, dst.disp)
-			ins:opcode(0x89)
-			ins:setup_operands(src, R.r11:memory_address())
+			ins:setup_operands(src, mem)
+			ins:opcode(ins.size == 8 and 0x88 or 0x89)
 			ins:encode()
 			self:pop(R.r11)
 			return
-		elseif src:is_indirect() then
+		end
+
+		if src:is_indirect() then
 			-- Memory to register
-			ins:opcode(0x8B)
 			ins:setup_operands(dst, src)
+			ins:opcode(ins.size == 8 and 0x8A or 0x8B)
 		elseif dst.reg or dst:is_indirect() then
 			-- Register to register or memory
-			ins:opcode(0x89)
 			ins:setup_operands(src, dst)
+			ins:opcode(ins.size == 8 and 0x88 or 0x89)
 		else
 			error(
 				"mov " .. tostring(dst) .. ", " .. tostring(src) .. " is not a valid combination",
@@ -841,6 +976,12 @@ return function(Assembler)
 			self:opcode(0xCC)
 		end
 
+		local function check_stack_operand(name, reg)
+			if reg:is_indirect() or reg.class or reg.bits ~= 64 then
+				error(name .. " " .. tostring(reg) .. " is not valid, only 64-bit registers can be used", 3)
+			end
+		end
+
 		function Assembler:push(reg)
 			local ins = self:ins()
 
@@ -851,6 +992,8 @@ return function(Assembler)
 				return
 			end
 
+			check_stack_operand("push", reg)
+
 			if reg.is_extended then ins:extend_opcode_reg() end
 
 			ins:opcode(0x50 + reg.i)
@@ -859,6 +1002,7 @@ return function(Assembler)
 
 		function Assembler:pop(reg)
 			local ins = self:ins()
+			check_stack_operand("pop", reg)
 
 			if reg.is_extended then ins:extend_opcode_reg() end
 
@@ -871,6 +1015,7 @@ return function(Assembler)
 		end
 
 		do
+			-- r_rm and rm_r are the 16/32/64-bit opcodes, the 8-bit opcodes are one less
 			local function dst_src_instruction(r_rm, rm_r, opcode_ext)
 				return function(self, dst, src)
 					dst = absolute_to_r11(self, dst, src)
@@ -878,31 +1023,50 @@ return function(Assembler)
 					local ins = self:ins()
 
 					if is_imm(src) then
-						src = check_imm32(src)
+						local size = operand_size(dst)
 
-						if src >= -128 and src <= 127 then
-							ins:opcode(0x83)
+						if size == 8 then
+							src = check_imm8(src)
+
+							if is_accumulator(dst) then
+								-- short form: op al, imm8
+								ins:opcode(opcode_ext * 8 + 4)
+								ins:imm8(src)
+								ins:encode()
+								return
+							end
+
+							ins:opcode(0x80)
 							ins:imm8(src)
-						elseif not dst:is_indirect() and dst.i == 0 and not dst.is_extended then
-							-- short form for rax/eax: op rax, imm32
-							if dst.bits == 64 then ins:wide_mode() end
-
-							ins:opcode(opcode_ext * 8 + 5)
-							ins:imm32(src)
-							ins:encode()
-							return
 						else
-							ins:opcode(0x81)
-							ins:imm32(src)
+							src = check_imm32(src)
+
+							if src >= -128 and src <= 127 then
+								ins:opcode(0x83)
+								ins:imm8(src)
+							elseif is_accumulator(dst) then
+								-- short form: op eax/rax, imm32
+								if size == 64 then ins:wide_mode() end
+
+								ins:opcode(opcode_ext * 8 + 5)
+								ins:imm32(src)
+								ins:encode()
+								return
+							else
+								ins:opcode(0x81)
+								ins:imm32(src)
+							end
 						end
 
 						ins:setup_operands(opcode_ext, dst)
 					elseif src:is_indirect() then
-						ins:opcode(r_rm) -- reg ← r/m
+						-- reg ← r/m
 						ins:setup_operands(dst, src)
+						ins:opcode(ins.size == 8 and r_rm - 1 or r_rm)
 					else
-						ins:opcode(rm_r) -- r/m ← reg
+						-- r/m ← reg
 						ins:setup_operands(src, dst)
+						ins:opcode(ins.size == 8 and rm_r - 1 or rm_r)
 					end
 
 					ins:encode()
@@ -920,12 +1084,13 @@ return function(Assembler)
 		end
 
 		do
+			-- opcode is the 16/32/64-bit opcode, the 8-bit opcode is one less
 			local function instruction(opcode, ext)
 				return function(self, dst)
 					dst = absolute_to_r11(self, dst)
 					local ins = self:ins()
-					ins:opcode(opcode)
 					ins:setup_operands(ext, dst)
+					ins:opcode(ins.size == 8 and opcode - 1 or opcode)
 					ins:encode()
 				end
 			end
@@ -942,26 +1107,37 @@ return function(Assembler)
 		end
 
 		do
+			-- count is an immediate or cl
 			local function shift_instruction(ext)
 				return function(self, dst, count)
-					if not is_imm(count) then
-						error("shift count must be an immediate", 2)
-					end
-
-					count = tonumber(count)
 					dst = absolute_to_r11(self, dst)
-
 					local ins = self:ins()
+					local opcode
+					local imm
 
-					if count == 1 then
-						ins:opcode(0xD1)
-					else
+					if type(count) == "table" then
+						if count.reg ~= "cl" then error("shift count must be an immediate or cl", 2) end
+
+						opcode = 0xD3
+					elseif is_imm(count) then
+						count = tonumber(count)
 						assert(count >= 0 and count <= 63, "shift count must be between 0 and 63")
-						ins:opcode(0xC1)
-						ins:imm8(count)
+
+						if count == 1 then
+							opcode = 0xD1
+						else
+							opcode = 0xC1
+							imm = count
+						end
+					else
+						error("shift count must be an immediate or cl", 2)
 					end
 
 					ins:setup_operands(ext, dst)
+					ins:opcode(ins.size == 8 and opcode - 1 or opcode)
+
+					if imm then ins:imm8(imm) end
+
 					ins:encode()
 				end
 			end
@@ -980,7 +1156,13 @@ return function(Assembler)
 			error("LEA requires indirect source operand")
 		end
 
+		if dst.bits ~= 32 and dst.bits ~= 64 then
+			error("LEA requires a 32 or 64-bit destination register", 2)
+		end
+
 		local ins = self:ins()
+		-- the size of the memory operand does not matter for lea
+		ins.mixed_size = true
 		ins:opcode(0x8D)
 		ins:setup_operands(dst, src)
 		ins:encode()
@@ -992,7 +1174,7 @@ return function(Assembler)
 		end
 
 		local function is_gpr(op)
-			return type(op) == "table" and not op.class and not op:is_indirect()
+			return type(op) == "table" and not op.class and not op:is_indirect() and (op.bits == 32 or op.bits == 64)
 		end
 
 		local function expect(ok, name, dst, src)
@@ -1082,7 +1264,9 @@ return function(Assembler)
 				expect(is_xmm(dst) and (is_gpr(src) or src:is_indirect()), name, dst, src)
 				local ins = emit(self, prefix, 0x2A, dst, src)
 
-				if is_gpr(src) and src.bits == 64 then ins:wide_mode() end
+				if (is_gpr(src) and src.bits == 64) or (src:is_indirect() and src.size == 64) then
+					ins:wide_mode()
+				end
 
 				ins:encode()
 			end
@@ -1179,9 +1363,14 @@ return function(Assembler)
 					target = R.r11
 				end
 
+				if not target:is_indirect() and target.bits ~= 64 then
+					error("only 64-bit registers can be used as a branch target", 2)
+				end
+
 				local ins = self:ins()
+				ins.default64 = true
 				ins:opcode(0xFF)
-				ins:setup_operands(opcode_ext, target, true)
+				ins:setup_operands(opcode_ext, target)
 				ins:encode()
 			end
 		end
