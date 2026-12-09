@@ -69,7 +69,7 @@ local gas = require("moondust.gas")
 print(gas.dump_asm("add [rbx + rcx*4 - 0x20], rax", a:compile()))
 ```
 
-To run tests: `./run test` (the encoding tests need GNU binutils and are skipped without it)
+To run tests: `./run test` (the encoding tests need GNU binutils and are skipped without it, `nix develop` provides everything)
 
 To require module `require('moondust')`
 
