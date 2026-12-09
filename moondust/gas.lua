@@ -153,8 +153,9 @@ function gas.dump_bin(bin, compare)
 	return gas.format_table(assert(gas.bin_to_table(bin)), compare)
 end
 
+-- code without function definitions is treated as statements and wrapped in main
 function gas.dump_c(code, flags)
-	if not code:find("main") then
+	if not code:find("%)%s*{") then
 		code = "#include <stdio.h>\n\nint main(int argc, char *argv[]) {\n" .. code .. "\nreturn 0;\n}\n"
 	end
 
